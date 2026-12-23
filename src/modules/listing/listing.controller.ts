@@ -20,6 +20,10 @@ interface ListingDoc {
   updatedAt?: Date;
 }
 
+function escapeRegex(value: string) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
 export async function getListings(req: Request, res: Response) {
   const {
     search,
@@ -35,32 +39,46 @@ export async function getListings(req: Request, res: Response) {
     limit = "8",
   } = req.query as Record<string, string>;
 
-  const filter: Filter<ListingDoc> = { status: status as ListingDoc["status"] };
+  const filter: Filter<ListingDoc> = {
+    status: (status || "approved") as ListingDoc["status"],
+  };
   if (isFeatured === "true") filter.isFeatured = true;
-  if (category) filter.category = category.toLowerCase();
-  if (condition) filter.condition = condition as ListingDoc["condition"];
-  if (location) filter.location = { $regex: location, $options: "i" };
-  if (search) {
+  if (category && category !== "all") {
+    filter.category = category.toLowerCase().trim();
+  }
+  if (condition && condition !== "all") {
+    filter.condition = condition as ListingDoc["condition"];
+  }
+  if (location?.trim()) {
+    filter.location = { $regex: escapeRegex(location.trim()), $options: "i" };
+  }
+  if (search?.trim()) {
+    const safe = escapeRegex(search.trim());
     filter.$or = [
-      { title: { $regex: search, $options: "i" } },
-      { description: { $regex: search, $options: "i" } },
+      { title: { $regex: safe, $options: "i" } },
+      { description: { $regex: safe, $options: "i" } },
     ];
   }
   if (minPrice || maxPrice) {
     filter.price = {};
-    if (minPrice) filter.price.$gte = Number(minPrice);
-    if (maxPrice) filter.price.$lte = Number(maxPrice);
+    if (minPrice && Number.isFinite(Number(minPrice))) {
+      filter.price.$gte = Number(minPrice);
+    }
+    if (maxPrice && Number.isFinite(Number(maxPrice))) {
+      filter.price.$lte = Number(maxPrice);
+    }
   }
 
   const sortMap: Record<string, Sort> = {
     newest: { createdAt: -1 },
     price_asc: { price: 1 },
     price_desc: { price: -1 },
+    popularity: { views: -1 },
     views: { views: -1 },
   };
 
-  const pageNum = Math.max(1, Number(page));
-  const limitNum = Math.max(1, Number(limit));
+  const pageNum = Math.max(1, Number.parseInt(page, 10) || 1);
+  const limitNum = Math.min(50, Math.max(1, Number.parseInt(limit, 10) || 8));
   const skip = (pageNum - 1) * limitNum;
 
   const listingsCol = getDB().collection<ListingDoc>("listings");
