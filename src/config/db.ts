@@ -1,16 +1,20 @@
 import { MongoClient, Db } from "mongodb";
 import { env } from "./env.js";
 
-let client: MongoClient | null = null;
+const client = new MongoClient(env.MONGODB_URI);
 let db: Db | null = null;
 
 export async function connectDB(): Promise<Db> {
   if (db) return db;
-  client = new MongoClient(env.MONGODB_URI);
-  await client.connect();
-  db = client.db("bechedaw");
-  console.log("MongoDB native driver connected");
-  return db;
+  try {
+    await client.connect();
+    db = client.db( "bechedaw");
+    console.log("You successfully connected to MongoDB!");
+    return db;
+  } catch (err) {
+    console.dir(err);
+    throw err;
+  }
 }
 
 export function getDB(): Db {

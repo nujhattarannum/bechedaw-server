@@ -4,7 +4,6 @@ import cookieParser from "cookie-parser";
 import { env } from "./config/env.js";
 import { errorHandler } from "./middlewares/error.middleware.js";
 
-import authRoutes from "./modules/auth/auth.routes.js";
 import listingRoutes from "./modules/listing/listing.routes.js";
 import orderRoutes from "./modules/orders/order.routes.js";
 import sellerRoutes from "./modules/seller/seller.routes.js";
@@ -27,7 +26,7 @@ app.get("/health", (_req, res) => {
   res.json({ status: "ok", service: "bechedaw-server" });
 });
 
-app.use("/api/auth", authRoutes);
+
 app.use("/api/listings", listingRoutes);
 app.use("/api/orders", orderRoutes);
 app.use("/api/sellers", sellerRoutes);

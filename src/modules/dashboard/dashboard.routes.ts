@@ -45,8 +45,8 @@ router.get(
   async (_req, res: Response) => {
     const db = getDB();
     const [totalUsers, pendingSellers, pendingListings, totalOrders] = await Promise.all([
-      db.collection("users").countDocuments(),
-      db.collection("users").countDocuments({ role: "seller", sellerStatus: "pending" }),
+      db.collection("user").countDocuments(),
+      db.collection("user").countDocuments({ role: "seller", sellerStatus: "pending" }),
       db.collection("listings").countDocuments({ status: "pending" }),
       db.collection("orders").countDocuments(),
     ]);

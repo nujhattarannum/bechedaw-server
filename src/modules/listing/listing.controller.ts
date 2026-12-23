@@ -17,6 +17,7 @@ interface ListingDoc {
   views: number;
   seller: ObjectId;
   createdAt: Date;
+  updatedAt?: Date;
 }
 
 export async function getListings(req: Request, res: Response) {
@@ -88,8 +89,9 @@ export async function getListingById(req: Request, res: Response) {
     return res.status(400).json({ message: "Invalid listing ID." });
   }
 
+  const db = getDB();
   const objectId = new ObjectId(id);
-  const listingsCol = getDB().collection<ListingDoc>("listings");
+  const listingsCol = db.collection<ListingDoc>("listings");
   const listing = await listingsCol.findOneAndUpdate(
     { _id: objectId },
     { $inc: { views: 1 } },
@@ -100,14 +102,35 @@ export async function getListingById(req: Request, res: Response) {
     return res.status(404).json({ message: "Listing not found." });
   }
 
-  const seller = await getDB()
-    .collection("users")
-    .findOne(
+  const [seller, confirmedOrderCount] = await Promise.all([
+    db.collection("user").findOne(
       { _id: listing.seller },
-      { projection: { name: 1, businessName: 1, profileImage: 1 } }
-    );
+      {
+        projection: {
+          name: 1,
+          businessName: 1,
+          profileImage: 1,
+          image: 1,
+        },
+      }
+    ),
+    db.collection("orders").countDocuments({
+      $or: [
+        { listingId: objectId },
+        { listingId: id },
+        { "listing._id": objectId },
+      ],
+      status: { $in: ["paid", "shipped", "delivered"] },
+    }),
+  ]);
 
-  return res.json({ listing: { ...listing, seller } });
+  return res.json({
+    listing: {
+      ...listing,
+      seller,
+      hasConfirmedOrders: confirmedOrderCount > 0,
+    },
+  });
 }
 
 export async function getMyListings(req: AuthRequest, res: Response) {
@@ -122,18 +145,22 @@ export async function getMyListings(req: AuthRequest, res: Response) {
 
 export async function createListing(req: AuthRequest, res: Response) {
   if (req.user!.role === "seller" && req.user!.sellerStatus !== "approved") {
-    return res.status(403).json({ message: "Your seller account is not approved yet." });
+    return res
+      .status(403)
+      .json({ message: "Your seller account is not approved yet." });
   }
 
-  const { title, description, images, price, category, condition, location } = req.body;
+  const { title, description, images, price, category, condition, location } =
+    req.body;
+
   const doc: ListingDoc = {
-    title,
-    description,
+    title: String(title || "").trim(),
+    description: String(description || "").trim(),
     images: Array.isArray(images) ? images : [],
     price: Number(price),
     category: String(category || "general").toLowerCase(),
     condition: condition || "used",
-    location,
+    location: String(location || "").trim(),
     status: "pending",
     isFeatured: false,
     views: 0,
@@ -145,6 +172,67 @@ export async function createListing(req: AuthRequest, res: Response) {
   return res.status(201).json({ listing: { _id: result.insertedId, ...doc } });
 }
 
+export async function updateListing(req: AuthRequest, res: Response) {
+  const id = String(req.params.id);
+  if (!ObjectId.isValid(id)) {
+    return res.status(400).json({ message: "Invalid listing ID." });
+  }
+
+  const db = getDB();
+  const objectId = new ObjectId(id);
+  const listingsCol = db.collection<ListingDoc>("listings");
+  const listing = await listingsCol.findOne({ _id: objectId });
+
+  if (!listing) {
+    return res.status(404).json({ message: "Listing not found." });
+  }
+
+  const isOwner = listing.seller.toString() === req.user!._id.toString();
+  if (!isOwner && req.user!.role !== "admin") {
+    return res
+      .status(403)
+      .json({ message: "Not authorized to edit this listing." });
+  }
+
+  const confirmedOrderCount = await db.collection("orders").countDocuments({
+    $or: [
+      { listingId: objectId },
+      { listingId: id },
+      { "listing._id": objectId },
+    ],
+    status: { $in: ["paid", "shipped", "delivered"] },
+  });
+  const hasConfirmedOrders =
+    confirmedOrderCount > 0 || listing.status === "sold";
+
+  const { title, description, images, price, category, condition, location } =
+    req.body;
+
+  const updateFields: Partial<ListingDoc> = {
+    updatedAt: new Date(),
+  };
+  if (title !== undefined) updateFields.title = String(title).trim();
+  if (description !== undefined)
+    updateFields.description = String(description).trim();
+  if (Array.isArray(images)) updateFields.images = images;
+  if (category !== undefined)
+    updateFields.category = String(category).toLowerCase();
+  if (condition !== undefined)
+    updateFields.condition = condition as ListingDoc["condition"];
+  if (location !== undefined) updateFields.location = String(location).trim();
+
+  if (price !== undefined && !hasConfirmedOrders) {
+    updateFields.price = Number(price);
+  }
+
+  await listingsCol.updateOne({ _id: objectId }, { $set: updateFields });
+  const updated = await listingsCol.findOne({ _id: objectId });
+
+  return res.json({
+    listing: { ...updated, hasConfirmedOrders },
+  });
+}
+
 export async function deleteListing(req: AuthRequest, res: Response) {
   const id = String(req.params.id);
   if (!ObjectId.isValid(id)) {
@@ -153,13 +241,18 @@ export async function deleteListing(req: AuthRequest, res: Response) {
 
   const listingsCol = getDB().collection<ListingDoc>("listings");
   const listing = await listingsCol.findOne({ _id: new ObjectId(id) });
-  if (!listing) return res.status(404).json({ message: "Listing not found." });
+  if (!listing) {
+    return res.status(404).json({ message: "Listing not found." });
+  }
 
   const isOwner = listing.seller.toString() === req.user!._id.toString();
   if (!isOwner && req.user!.role !== "admin") {
-    return res.status(403).json({ message: "Not authorized to delete this listing." });
+    return res
+      .status(403)
+      .json({ message: "Not authorized to delete this listing." });
   }
 
+  // Deletes only the listing document; historical order records remain intact.
   await listingsCol.deleteOne({ _id: listing._id });
   return res.json({ message: "Listing deleted." });
 }
