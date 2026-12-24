@@ -1,9 +1,10 @@
 import { Router } from "express";
-import { createCheckout, getMyOrders } from "./order.controller.js";
+import { getMyOrders } from "./order.controller.js";
 import { requireAuth } from "../../middlewares/auth.middleware.js";
 
 const router = Router();
-router.post("/checkout", requireAuth, createCheckout);
+
+// Order creation is handled solely by POST /api/payments/checkout
 router.get("/mine", requireAuth, getMyOrders);
 
 export default router;

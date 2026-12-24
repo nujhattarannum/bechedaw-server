@@ -1,6 +1,10 @@
 import { Router, Response } from "express";
 import { ObjectId, Filter, Document } from "mongodb";
-import { requireAuth, requireRole } from "../../middlewares/auth.middleware.js";
+import {
+  requireAuth,
+  requireRole,
+  AuthRequest,
+} from "../../middlewares/auth.middleware.js";
 import { getDB } from "../../config/db.js";
 
 const router = Router();
@@ -36,16 +40,7 @@ router.get("/overview", async (_req, res: Response) => {
                 },
                 sellersPending: {
                   $sum: {
-                    $cond: [
-                      {
-                        $and: [
-                          { $eq: ["$role", "seller"] },
-                          { $eq: ["$sellerStatus", "pending"] },
-                        ],
-                      },
-                      1,
-                      0,
-                    ],
+                    $cond: [{ $eq: ["$sellerStatus", "pending"] }, 1, 0],
                   },
                 },
                 sellersApproved: {
@@ -78,7 +73,9 @@ router.get("/overview", async (_req, res: Response) => {
                 _id: null,
                 total: { $sum: 1 },
                 active: {
-                  $sum: { $cond: [{ $eq: ["$status", "approved"] }, 1, 0] },
+                  $sum: {
+                    $cond: [{ $in: ["$status", ["approved", "active"]] }, 1, 0],
+                  },
                 },
                 pending: {
                   $sum: { $cond: [{ $eq: ["$status", "pending"] }, 1, 0] },
@@ -98,7 +95,8 @@ router.get("/overview", async (_req, res: Response) => {
           .aggregate([
             {
               $match: {
-                status: { $in: ["paid", "shipped", "delivered"] },
+                paymentStatus: "paid",
+                status: { $nin: ["cancelled", "refunded"] },
               },
             },
             {
@@ -145,7 +143,10 @@ router.get("/overview", async (_req, res: Response) => {
           .toArray(),
       ]);
 
-    const trendMap = new Map<string, { month: string; listings: number; orders: number }>();
+    const trendMap = new Map<
+      string,
+      { month: string; listings: number; orders: number }
+    >();
     for (const row of listingTrends) {
       trendMap.set(row._id, { month: row._id, listings: row.listings, orders: 0 });
     }
@@ -214,10 +215,7 @@ router.get("/users/:id/orders", async (req, res: Response) => {
   const orders = await getDB()
     .collection("orders")
     .find({
-      $or: [
-        { buyerId: { $in: variants } },
-        { userId: { $in: variants } },
-      ],
+      $or: [{ buyerId: { $in: variants } }, { userId: { $in: variants } }],
     })
     .sort({ createdAt: -1 })
     .toArray();
@@ -233,7 +231,7 @@ router.patch("/users/:id/ban", async (req, res: Response) => {
   const filter = findByIdOrString(id);
 
   const result = await users.updateOne(filter, {
-    $set: { isBanned: Boolean(isBanned) },
+    $set: { isBanned: Boolean(isBanned), updatedAt: new Date() },
   });
   if (result.matchedCount === 0) {
     return res.status(404).json({ message: "User not found." });
@@ -257,11 +255,19 @@ router.patch("/users/:id/role", async (req, res: Response) => {
   const users = getDB().collection("user");
   const filter = findByIdOrString(id);
 
-  const updateFields: Record<string, string> = { role };
-  if (sellerStatus) {
-    updateFields.sellerStatus = sellerStatus;
-  } else if (role === "seller") {
-    updateFields.sellerStatus = "approved";
+  const updateFields: Record<string, unknown> = {
+    role,
+    updatedAt: new Date(),
+  };
+
+  if (role === "seller") {
+    updateFields.sellerStatus =
+      sellerStatus && ["pending", "approved", "rejected"].includes(sellerStatus)
+        ? sellerStatus
+        : "approved";
+  } else {
+    // Keep sellerStatus strictly relevant to sellers unless explicitly set
+    updateFields.sellerStatus = sellerStatus || "none";
   }
 
   const result = await users.updateOne(filter, { $set: updateFields });
@@ -283,10 +289,14 @@ router.patch("/users/:id/seller-status", async (req, res: Response) => {
     return res.status(400).json({ message: "Invalid sellerStatus." });
   }
 
-  const users = getDB().collection("user");
+  const db = getDB();
+  const users = db.collection("user");
   const filter = findByIdOrString(id);
 
-  const updateFields: Record<string, string> = { sellerStatus };
+  const updateFields: Record<string, unknown> = {
+    sellerStatus,
+    updatedAt: new Date(),
+  };
   if (sellerStatus === "approved") {
     updateFields.role = "seller";
   } else if (sellerStatus === "rejected") {
@@ -298,12 +308,29 @@ router.patch("/users/:id/seller-status", async (req, res: Response) => {
     return res.status(404).json({ message: "User not found." });
   }
 
+  if (sellerStatus === "approved" || sellerStatus === "rejected") {
+    await db.collection("notifications").insertOne({
+      userId: id,
+      type: "seller_application",
+      title:
+        sellerStatus === "approved"
+          ? "Seller Account Approved"
+          : "Seller Account Rejected",
+      message:
+        sellerStatus === "approved"
+          ? "Your seller account has been approved! You can now create listings."
+          : "Your seller application was rejected by an admin.",
+      isRead: false,
+      createdAt: new Date(),
+    });
+  }
+
   const user = await users.findOne(filter, { projection: { password: 0 } });
   return res.json({ user });
 });
 
 // ============================================================================
-// C. Sellers
+// C. Sellers & Seller Applications
 // ============================================================================
 router.get("/sellers", async (_req, res: Response) => {
   const sellers = await getDB()
@@ -323,7 +350,12 @@ router.get("/sellers/:id/summary", async (req, res: Response) => {
   const [listings, sales] = await Promise.all([
     db
       .collection("listings")
-      .find({ seller: { $in: variants } })
+      .find({
+        $or: [
+          { sellerId: { $in: variants } },
+          { seller: { $in: variants } },
+        ],
+      })
       .sort({ createdAt: -1 })
       .toArray(),
     db
@@ -346,7 +378,10 @@ router.patch("/sellers/:id/status", async (req, res: Response) => {
   const users = getDB().collection("user");
   const objectId = new ObjectId(id);
 
-  await users.updateOne({ _id: objectId }, { $set: { sellerStatus } });
+  await users.updateOne(
+    { _id: objectId },
+    { $set: { sellerStatus, updatedAt: new Date() } }
+  );
   const user = await users.findOne(
     { _id: objectId },
     { projection: { password: 0 } }
@@ -365,7 +400,7 @@ router.get("/seller-applications", async (_req, res: Response) => {
   const pendingUsers = await db
     .collection("user")
     .find(
-      { role: "seller", sellerStatus: "pending" },
+      { sellerStatus: "pending", role: { $in: ["user", "seller"] } },
       { projection: { password: 0 } }
     )
     .sort({ createdAt: -1 })
@@ -374,49 +409,76 @@ router.get("/seller-applications", async (_req, res: Response) => {
   return res.json({ applications, pendingUsers });
 });
 
-router.patch("/seller-applications/:id", async (req, res: Response) => {
-  const id = String(req.params.id);
-  const { status, userId, reason } = req.body as {
-    status: "approved" | "rejected";
-    userId?: string;
-    reason?: string;
-  };
+router.patch(
+  "/seller-applications/:id",
+  async (req: AuthRequest, res: Response) => {
+    const id = String(req.params.id);
+    const { status, userId, reason } = req.body as {
+      status: "approved" | "rejected";
+      userId?: string;
+      reason?: string;
+    };
 
-  if (!["approved", "rejected"].includes(status)) {
-    return res.status(400).json({ message: "Invalid status." });
-  }
+    if (!["approved", "rejected"].includes(status)) {
+      return res.status(400).json({ message: "Invalid status." });
+    }
 
-  const db = getDB();
-  const appFilter = findByIdOrString(id);
-  const application = await db
-    .collection("sellerApplications")
-    .findOne(appFilter);
+    const db = getDB();
+    const appFilter = findByIdOrString(id);
+    const application = await db
+      .collection("sellerApplications")
+      .findOne(appFilter);
 
-  await db.collection("sellerApplications").updateOne(appFilter, {
-    $set: {
-      status,
-      rejectionReason:
-        status === "rejected" ? reason || "Application rejected." : null,
-      reviewedAt: new Date(),
-    },
-  });
+    await db.collection("sellerApplications").updateOne(appFilter, {
+      $set: {
+        status,
+        rejectionReason:
+          status === "rejected" ? reason || "Application rejected." : null,
+        reviewedBy: req.user?._id?.toString() ?? null,
+        reviewedAt: new Date(),
+      },
+    });
 
-  const targetUserId = userId || application?.userId;
-  if (targetUserId) {
-    const userFilter = findByIdOrString(String(targetUserId));
-    if (status === "approved") {
-      await db.collection("user").updateOne(userFilter, {
-        $set: { role: "seller", sellerStatus: "approved" },
-      });
-    } else {
-      await db.collection("user").updateOne(userFilter, {
-        $set: { role: "user", sellerStatus: "rejected" },
+    const targetUserId = userId || application?.userId;
+    if (targetUserId) {
+      const userFilter = findByIdOrString(String(targetUserId));
+      if (status === "approved") {
+        await db.collection("user").updateOne(userFilter, {
+          $set: {
+            role: "seller",
+            sellerStatus: "approved",
+            updatedAt: new Date(),
+          },
+        });
+      } else {
+        await db.collection("user").updateOne(userFilter, {
+          $set: {
+            role: "user",
+            sellerStatus: "rejected",
+            updatedAt: new Date(),
+          },
+        });
+      }
+
+      await db.collection("notifications").insertOne({
+        userId: String(targetUserId),
+        type: "seller_application",
+        title:
+          status === "approved"
+            ? "Seller Application Approved"
+            : "Seller Application Rejected",
+        message:
+          status === "approved"
+            ? "Congratulations! Your seller application is approved. You can now access the Seller Dashboard and create listings."
+            : reason || "Your seller application was rejected.",
+        isRead: false,
+        createdAt: new Date(),
       });
     }
-  }
 
-  return res.json({ message: `Application ${status}.` });
-});
+    return res.json({ message: `Application ${status}.` });
+  }
+);
 
 // ============================================================================
 // D. Listings
@@ -438,11 +500,31 @@ router.patch("/listings/:id/status", async (req, res: Response) => {
   }
 
   const { status } = req.body;
-  const listings = getDB().collection("listings");
+  const db = getDB();
+  const listings = db.collection("listings");
   const objectId = new ObjectId(id);
 
-  await listings.updateOne({ _id: objectId }, { $set: { status } });
+  await listings.updateOne(
+    { _id: objectId },
+    { $set: { status, updatedAt: new Date() } }
+  );
   const listing = await listings.findOne({ _id: objectId });
+
+  if (listing && (status === "approved" || status === "rejected")) {
+    const ownerId = listing.sellerId || listing.seller;
+    if (ownerId) {
+      await db.collection("notifications").insertOne({
+        userId: String(ownerId),
+        type: "listing_status",
+        title:
+          status === "approved" ? "Listing Approved" : "Listing Rejected",
+        message: `Your listing "${listing.title}" has been ${status}.`,
+        isRead: false,
+        createdAt: new Date(),
+      });
+    }
+  }
+
   return res.json({ listing });
 });
 
@@ -458,7 +540,7 @@ router.patch("/listings/:id/feature", async (req, res: Response) => {
 
   await listings.updateOne(
     { _id: objectId },
-    { $set: { isFeatured: Boolean(isFeatured) } }
+    { $set: { isFeatured: Boolean(isFeatured), updatedAt: new Date() } }
   );
   const listing = await listings.findOne({ _id: objectId });
   return res.json({ listing });
@@ -501,8 +583,12 @@ router.get("/categories", async (_req, res: Response) => {
           .toLowerCase()
           .trim()
           .replace(/[^a-z0-9]+/g, "-");
+      const matchValues = [cat.name, cat.name?.toLowerCase(), slug, cat._id, String(cat._id)];
       const listingCount = await listings.countDocuments({
-        category: { $in: [cat.name, cat.name?.toLowerCase(), slug] },
+        $or: [
+          { categoryId: { $in: matchValues } },
+          { category: { $in: matchValues } },
+        ],
       });
       return { ...cat, listingCount };
     })
@@ -595,10 +681,18 @@ router.delete("/categories/:id", async (req, res: Response) => {
     return res.status(404).json({ message: "Category not found." });
   }
 
+  const matchValues = [
+    category.name,
+    category.name?.toLowerCase(),
+    category.slug,
+    category._id,
+    String(category._id),
+  ];
   const attachedCount = await db.collection("listings").countDocuments({
-    category: {
-      $in: [category.name, category.name?.toLowerCase(), category.slug],
-    },
+    $or: [
+      { categoryId: { $in: matchValues } },
+      { category: { $in: matchValues } },
+    ],
   });
 
   if (attachedCount > 0) {
@@ -634,7 +728,10 @@ router.patch("/orders/:id/status", async (req, res: Response) => {
   const orders = getDB().collection("orders");
   const objectId = new ObjectId(id);
 
-  const result = await orders.updateOne({ _id: objectId }, { $set: { status } });
+  const result = await orders.updateOne(
+    { _id: objectId },
+    { $set: { status, updatedAt: new Date() } }
+  );
   if (result.matchedCount === 0) {
     return res.status(404).json({ message: "Order not found." });
   }
@@ -662,17 +759,18 @@ router.patch("/orders/:id/refund", async (req, res: Response) => {
           paymentStatus: "refunded",
           refundRequested: false,
           refundedAt: new Date(),
+          updatedAt: new Date(),
         },
       }
     );
-    await db.collection("transactions").updateMany(
-      { orderId: { $in: [id, objectId] } },
-      { $set: { status: "refunded" } }
+    await db.collection("payments").updateMany(
+      { $or: [{ orderId: { $in: [id, objectId] } }, { orderIdString: id }] },
+      { $set: { status: "refunded", refundedAt: new Date() } }
     );
   } else {
     await db.collection("orders").updateOne(
       { _id: objectId },
-      { $set: { refundRequested: false } }
+      { $set: { refundRequested: false, updatedAt: new Date() } }
     );
   }
 
@@ -681,11 +779,11 @@ router.patch("/orders/:id/refund", async (req, res: Response) => {
 });
 
 // ============================================================================
-// G. Transactions
+// G. Transactions (backed by payments collection)
 // ============================================================================
 router.get("/transactions", async (_req, res: Response) => {
   const transactions = await getDB()
-    .collection("transactions")
+    .collection("payments")
     .find({})
     .sort({ createdAt: -1 })
     .toArray();

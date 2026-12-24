@@ -8,25 +8,51 @@ import { getDB } from "../../config/db.js";
 
 const router = Router();
 
-// POST /api/seller/apply — Submit a "Become a Seller" application
+// POST /api/seller/apply
+// Submit a "Become a Seller" application
+// Keeps role as "user" until an admin approves the application.
 router.post("/apply", requireAuth, async (req: AuthRequest, res: Response) => {
   try {
-    const { businessName, description, bio, phone, location, documentUrl } =
-      req.body as {
-        businessName?: string;
-        description?: string;
-        bio?: string;
-        phone?: string;
-        location?: string;
-        documentUrl?: string;
-      };
+    const {
+      businessName,
+      businessDescription: rawBusinessDescription,
+      description,
+      bio,
+      phone,
+      location,
+      nidOrDocument,
+      documentUrl,
+    } = req.body as {
+      businessName?: string;
+      businessDescription?: string;
+      description?: string;
+      bio?: string;
+      phone?: string;
+      location?: string;
+      nidOrDocument?: string;
+      documentUrl?: string;
+    };
 
     if (!businessName?.trim()) {
-      return res.status(400).json({ message: "Business name is required." });
+      return res.status(400).json({
+        message: "Business name is required.",
+      });
     }
 
     const db = getDB();
     const userId = req.user!._id;
+
+    if (req.user!.role === "admin") {
+      return res.status(400).json({
+        message: "Admin accounts do not need seller applications.",
+      });
+    }
+
+    if (req.user!.role === "seller" && req.user!.sellerStatus === "approved") {
+      return res.status(400).json({
+        message: "You are already an approved seller.",
+      });
+    }
 
     // Prevent duplicate pending applications
     const existing = await db.collection("sellerApplications").findOne({
@@ -40,16 +66,26 @@ router.post("/apply", requireAuth, async (req: AuthRequest, res: Response) => {
       });
     }
 
+    const businessDescription = (
+      rawBusinessDescription ||
+      description ||
+      bio ||
+      ""
+    ).trim();
+    const docUrl = (nidOrDocument || documentUrl || "").trim();
+
     const application = {
       userId: userId.toString(),
       applicantName: req.user!.name,
       applicantEmail: req.user!.email,
       businessName: businessName.trim(),
-      description: (description || bio || "").trim(),
+      businessDescription,
+      nidOrDocument: docUrl,
       phone: phone?.trim() || "",
       location: location?.trim() || "",
-      documentUrl: documentUrl?.trim() || "",
       status: "pending",
+      reviewedBy: null,
+      reviewedAt: null,
       createdAt: new Date(),
     };
 
@@ -57,16 +93,18 @@ router.post("/apply", requireAuth, async (req: AuthRequest, res: Response) => {
       .collection("sellerApplications")
       .insertOne(application);
 
-    // Keep role as "user" until admin approves, and mark sellerStatus as pending
+    // IMPORTANT: Do NOT set role: "seller" here.
+    // The user remains role: "user" until an admin approves the application.
     await db.collection("user").updateOne(
       { _id: userId },
       {
         $set: {
           sellerStatus: "pending",
           businessName: businessName.trim(),
-          businessDescription: (description || bio || "").trim(),
+          businessDescription,
           contactPhone: phone?.trim() || "",
           contactAddress: location?.trim() || "",
+          updatedAt: new Date(),
         },
       }
     );
@@ -76,19 +114,23 @@ router.post("/apply", requireAuth, async (req: AuthRequest, res: Response) => {
       .findOne({ _id: userId }, { projection: { password: 0 } });
 
     return res.status(201).json({
-      message: "Seller application submitted.",
-      application: { ...application, _id: result.insertedId },
+      message: "Seller application submitted successfully. Awaiting admin approval.",
+      application: {
+        ...application,
+        _id: result.insertedId,
+      },
       user,
     });
   } catch (err) {
     console.error("Seller apply error:", err);
-    return res
-      .status(500)
-      .json({ message: "Failed to submit seller application." });
+    return res.status(500).json({
+      message: "Failed to submit seller application.",
+    });
   }
 });
 
-// PATCH /api/seller/profile — Update seller business & contact info
+// PATCH /api/seller/profile
+// Only approved sellers can update their business profile.
 router.patch(
   "/profile",
   requireAuth,
@@ -117,6 +159,7 @@ router.patch(
             businessDescription: businessDescription?.trim() || "",
             contactPhone: contactPhone?.trim() || "",
             contactAddress: contactAddress?.trim() || "",
+            updatedAt: new Date(),
           },
         }
       );
@@ -126,28 +169,38 @@ router.patch(
         { projection: { password: 0 } }
       );
 
-      return res.json({ message: "Seller profile updated.", user });
+      return res.json({
+        message: "Seller profile updated.",
+        user,
+      });
     } catch (err) {
       console.error("Seller profile update error:", err);
-      return res
-        .status(500)
-        .json({ message: "Failed to update seller profile." });
+      return res.status(500).json({
+        message: "Failed to update seller profile.",
+      });
     }
   }
 );
 
-// GET /api/seller/overview — Stats & recent orders for Seller Dashboard
+// GET /api/seller/overview
+// Pending/rejected sellers only see their status; only approved sellers get stats.
 router.get(
   "/overview",
   requireAuth,
   async (req: AuthRequest, res: Response) => {
     try {
       const db = getDB();
-      const sellerId = req.user!._id.toString();
+      const user = req.user!;
 
-      if (req.user!.role !== "admin" && req.user!.sellerStatus !== "approved") {
+      if (user.role !== "seller" && user.role !== "admin") {
+        return res.status(403).json({
+          message: "You do not have permission to access the seller dashboard.",
+        });
+      }
+
+      if (user.role === "seller" && user.sellerStatus !== "approved") {
         return res.json({
-          sellerStatus: req.user!.sellerStatus || "pending",
+          sellerStatus: user.sellerStatus || "pending",
           stats: {
             totalListings: 0,
             activeListings: 0,
@@ -161,31 +214,59 @@ router.get(
         });
       }
 
-     const listings = await db
-  .collection("listings")
-  .find({ seller: req.user!._id })
-  .toArray();
+      const sellerId = user._id.toString();
+
+      const listings = await db
+        .collection("listings")
+        .find({
+          $or: [
+            { sellerId },
+            { sellerId: user._id },
+            { seller: sellerId },
+            { seller: user._id },
+          ],
+        })
+        .toArray();
 
       const orders = await db
         .collection("orders")
         .find({
-          $or: [{ sellerId }, { sellerId: req.user!._id }],
+          $or: [{ sellerId }, { sellerId: user._id }],
         })
         .sort({ createdAt: -1 })
         .toArray();
 
-      const activeListings = listings.filter((l) => l.status === "approved").length;
-      const pendingListings = listings.filter((l) => l.status === "pending").length;
-      const soldListings = listings.filter((l) => l.status === "sold").length;
+      const activeListings = listings.filter(
+        (listing) =>
+          listing.status === "approved" || listing.status === "active"
+      ).length;
 
-      const revenue = orders
-        .filter((o) => ["paid", "shipped", "delivered"].includes(o.status))
-        .reduce((sum, o) => sum + (Number(o.amount) || 0), 0);
+      const pendingListings = listings.filter(
+        (listing) => listing.status === "pending"
+      ).length;
 
-      const pendingShipments = orders.filter((o) => o.status === "paid").length;
+      const soldListings = listings.filter(
+        (listing) => listing.status === "sold"
+      ).length;
+
+      const paidOrders = orders.filter(
+        (order) =>
+          order.paymentStatus === "paid" &&
+          !["cancelled", "refunded"].includes(order.status)
+      );
+
+      const revenue = paidOrders.reduce(
+        (sum, order) => sum + (Number(order.amount) || 0),
+        0
+      );
+
+      const pendingShipments = orders.filter(
+        (order) =>
+          order.status === "confirmed" && order.paymentStatus === "paid"
+      ).length;
 
       return res.json({
-        sellerStatus: req.user!.sellerStatus,
+        sellerStatus: user.sellerStatus,
         stats: {
           totalListings: listings.length,
           activeListings,
@@ -199,9 +280,9 @@ router.get(
       });
     } catch (err) {
       console.error("Seller overview error:", err);
-      return res
-        .status(500)
-        .json({ message: "Failed to load seller overview." });
+      return res.status(500).json({
+        message: "Failed to load seller overview.",
+      });
     }
   }
 );

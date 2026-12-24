@@ -14,27 +14,93 @@ router.get("/user/overview", requireAuth, async (req: AuthRequest, res: Response
   return res.json({ stats: { totalOrders, deliveredOrders, totalReviews: 0 } });
 });
 
+
 router.get(
   "/seller/overview",
   requireAuth,
-  requireRole("seller", "admin"),
   async (req: AuthRequest, res: Response) => {
-    const listings = getDB().collection("listings");
-    const orders = getDB().collection("orders");
+    try {
+      const user = req.user!;
 
-    const [totalListings, approvedListings, sales] = await Promise.all([
-      listings.countDocuments({ seller: req.user!._id }),
-      listings.countDocuments({ seller: req.user!._id, status: "approved" }),
-      orders
-        .find({ seller: req.user!._id, status: { $in: ["paid", "shipped", "delivered"] } })
-        .toArray(),
-    ]);
+      // Only sellers and admins can access this endpoint.
+      if (user.role !== "seller" && user.role !== "admin") {
+        return res.status(403).json({
+          message: "Seller account required.",
+        });
+      }
 
-    const revenue = sales.reduce((sum, o) => sum + Number(o.amount || 0), 0);
-    return res.json({
-      sellerStatus: req.user!.sellerStatus,
-      stats: { totalListings, approvedListings, totalSales: sales.length, revenue },
-    });
+      // Pending or rejected sellers can see their application status,
+      // but cannot access seller statistics.
+      if (user.role === "seller" && user.sellerStatus !== "approved") {
+        return res.json({
+          sellerStatus: user.sellerStatus,
+          stats: {
+            totalListings: 0,
+            activeListings: 0,
+            pendingListings: 0,
+            soldListings: 0,
+            totalOrders: 0,
+            revenue: 0,
+            pendingShipments: 0,
+          },
+          recentOrders: [],
+        });
+      }
+
+      const listings = getDB().collection("listings");
+      const orders = getDB().collection("orders");
+
+      const [totalListings, approvedListings, pendingListings, soldListings, sales] =
+        await Promise.all([
+          listings.countDocuments({ seller: user._id }),
+          listings.countDocuments({
+            seller: user._id,
+            status: "approved",
+          }),
+          listings.countDocuments({
+            seller: user._id,
+            status: "pending",
+          }),
+          listings.countDocuments({
+            seller: user._id,
+            status: "sold",
+          }),
+          orders
+            .find({
+              seller: user._id,
+              status: { $in: ["paid", "shipped", "delivered"] },
+            })
+            .sort({ createdAt: -1 })
+            .toArray(),
+        ]);
+
+      const revenue = sales.reduce(
+        (sum, order) => sum + Number(order.amount || 0),
+        0
+      );
+
+      return res.json({
+        sellerStatus: user.sellerStatus,
+        stats: {
+          totalListings,
+          activeListings: approvedListings,
+          pendingListings,
+          soldListings,
+          totalOrders: sales.length,
+          revenue,
+          pendingShipments: sales.filter(
+            (order) => order.status === "paid"
+          ).length,
+        },
+        recentOrders: sales.slice(0, 5),
+      });
+    } catch (error) {
+      console.error("Seller dashboard error:", error);
+
+      return res.status(500).json({
+        message: "Failed to load seller dashboard.",
+      });
+    }
   }
 );
 
