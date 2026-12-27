@@ -12,15 +12,13 @@ interface ListingDoc {
   description: string;
   images: string[];
   price: number;
-  categoryId?: string | ObjectId;
-  category?: string;
+  categoryId: ObjectId;
   condition: ListingCondition;
   location: string;
+  sellerId: ObjectId;
   status: "pending" | "approved" | "rejected" | "sold" | "active";
   isFeatured: boolean;
   views: number;
-  sellerId: ObjectId;
-  seller?: ObjectId; // Legacy fallback for older docs
   createdAt: Date;
   updatedAt?: Date;
 }
@@ -91,16 +89,12 @@ function validateListingPayload(
     data.images = cleanedImages;
   }
 
-  const rawCategory = input.categoryId ?? input.category;
-  if (mode === "create" || rawCategory !== undefined) {
-    const normalized = String(rawCategory ?? "").trim().toLowerCase();
-    if (!normalized) {
-      return { ok: false, message: "Please select a valid category." };
+  if (mode === "create" || input.categoryId !== undefined) {
+    const rawCategoryId = String(input.categoryId ?? "").trim();
+    if (!ObjectId.isValid(rawCategoryId)) {
+      return { ok: false, message: "Please select a valid categoryId." };
     }
-    data.categoryId = ObjectId.isValid(normalized)
-      ? new ObjectId(normalized)
-      : normalized;
-    data.category = normalized;
+    data.categoryId = new ObjectId(rawCategoryId);
   }
 
   if (mode === "create" || input.condition !== undefined) {
@@ -128,7 +122,6 @@ function validateListingPayload(
 export async function getListings(req: Request, res: Response) {
   const {
     search,
-    category,
     categoryId,
     condition,
     location,
@@ -146,17 +139,12 @@ export async function getListings(req: Request, res: Response) {
   };
   if (isFeatured === "true") filter.isFeatured = true;
 
-  const catParam = (categoryId || category || "").trim();
-  if (catParam && catParam !== "all") {
-    const lower = catParam.toLowerCase();
-    const catConditions: Filter<ListingDoc>[] = [
-      { category: lower },
-      { categoryId: lower },
-    ];
-    if (ObjectId.isValid(catParam)) {
-      catConditions.push({ categoryId: new ObjectId(catParam) });
+  if (categoryId && categoryId.trim() !== "all") {
+    const trimmedCategoryId = categoryId.trim();
+    if (!ObjectId.isValid(trimmedCategoryId)) {
+      return res.status(400).json({ message: "Invalid categoryId." });
     }
-    filter.$or = [...(filter.$or || []), ...catConditions];
+    filter.categoryId = new ObjectId(trimmedCategoryId);
   }
 
   if (condition && condition !== "all") {
@@ -167,11 +155,10 @@ export async function getListings(req: Request, res: Response) {
   }
   if (search?.trim()) {
     const safe = escapeRegex(search.trim());
-    const searchClause: Filter<ListingDoc>[] = [
+    filter.$or = [
       { title: { $regex: safe, $options: "i" } },
       { description: { $regex: safe, $options: "i" } },
     ];
-    filter.$and = [...(filter.$and || []), { $or: searchClause }];
   }
   if (minPrice || maxPrice) {
     filter.price = {};
@@ -234,36 +221,27 @@ export async function getListingById(req: Request, res: Response) {
     return res.status(404).json({ message: "Listing not found." });
   }
 
-  const ownerId = listing.sellerId ?? listing.seller;
-
   const [seller, confirmedOrderCount] = await Promise.all([
-    ownerId
-      ? db.collection("user").findOne(
-          { _id: ownerId },
-          {
-            projection: {
-              name: 1,
-              businessName: 1,
-              profileImage: 1,
-              image: 1,
-            },
-          }
-        )
-      : null,
+    db.collection("user").findOne(
+      { _id: listing.sellerId },
+      {
+        projection: {
+          name: 1,
+          businessName: 1,
+          profileImage: 1,
+          image: 1,
+        },
+      }
+    ),
     db.collection("orders").countDocuments({
-      $or: [
-        { listingId: objectId },
-        { listingId: id },
-        { "listing._id": objectId },
-      ],
-      status: { $in: ["paid", "shipped", "delivered"] },
+      listingId: objectId,
+      status: { $in: ["confirmed", "shipped", "delivered"] },
     }),
   ]);
 
   return res.json({
     listing: {
       ...listing,
-      sellerId: ownerId,
       seller,
       hasConfirmedOrders: confirmedOrderCount > 0,
     },
@@ -274,13 +252,7 @@ export async function getMyListings(req: AuthRequest, res: Response) {
   const userId = req.user!._id;
   const listings = await getDB()
     .collection<ListingDoc>("listings")
-    .find({
-      $or: [
-        { sellerId: userId },
-        { sellerId: userId.toString() as unknown as ObjectId },
-        { seller: userId },
-      ],
-    })
+    .find({ sellerId: userId })
     .sort({ createdAt: -1 })
     .toArray();
 
@@ -308,8 +280,7 @@ export async function createListing(req: AuthRequest, res: Response) {
     description: validation.data.description!,
     images: validation.data.images!,
     price: validation.data.price!,
-    categoryId: validation.data.categoryId,
-    category: validation.data.category,
+    categoryId: validation.data.categoryId!,
     condition: validation.data.condition!,
     location: validation.data.location!,
     status: "pending",
@@ -341,8 +312,7 @@ export async function updateListing(req: AuthRequest, res: Response) {
     return res.status(404).json({ message: "Listing not found." });
   }
 
-  const ownerId = (listing.sellerId ?? listing.seller)?.toString();
-  const isOwner = ownerId === req.user!._id.toString();
+  const isOwner = listing.sellerId.toString() === req.user!._id.toString();
   if (!isOwner && req.user!.role !== "admin") {
     return res
       .status(403)
@@ -358,12 +328,8 @@ export async function updateListing(req: AuthRequest, res: Response) {
   }
 
   const confirmedOrderCount = await db.collection("orders").countDocuments({
-    $or: [
-      { listingId: objectId },
-      { listingId: id },
-      { "listing._id": objectId },
-    ],
-    status: { $in: ["paid", "shipped", "delivered"] },
+    listingId: objectId,
+    status: { $in: ["confirmed", "shipped", "delivered"] },
   });
   const hasConfirmedOrders =
     confirmedOrderCount > 0 || listing.status === "sold";
@@ -397,15 +363,13 @@ export async function deleteListing(req: AuthRequest, res: Response) {
     return res.status(404).json({ message: "Listing not found." });
   }
 
-  const ownerId = (listing.sellerId ?? listing.seller)?.toString();
-  const isOwner = ownerId === req.user!._id.toString();
+  const isOwner = listing.sellerId.toString() === req.user!._id.toString();
   if (!isOwner && req.user!.role !== "admin") {
     return res
       .status(403)
       .json({ message: "Not authorized to delete this listing." });
   }
 
-  // Deletes only the listing document; historical order records remain intact.
   await listingsCol.deleteOne({ _id: listing._id });
   return res.json({ message: "Listing deleted." });
 }

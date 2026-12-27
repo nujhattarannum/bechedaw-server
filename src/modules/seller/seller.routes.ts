@@ -140,29 +140,31 @@ router.patch(
       const {
         businessName,
         businessDescription,
+        profileImage,
         contactPhone,
         contactAddress,
       } = req.body as {
         businessName?: string;
         businessDescription?: string;
+        profileImage?: string;
         contactPhone?: string;
         contactAddress?: string;
       };
 
       const users = getDB().collection("user");
+      const updateFields: Record<string, unknown> = {
+        businessName: businessName?.trim() || "",
+        businessDescription: businessDescription?.trim() || "",
+        contactPhone: contactPhone?.trim() || "",
+        contactAddress: contactAddress?.trim() || "",
+        updatedAt: new Date(),
+      };
 
-      await users.updateOne(
-        { _id: req.user!._id },
-        {
-          $set: {
-            businessName: businessName?.trim() || "",
-            businessDescription: businessDescription?.trim() || "",
-            contactPhone: contactPhone?.trim() || "",
-            contactAddress: contactAddress?.trim() || "",
-            updatedAt: new Date(),
-          },
-        }
-      );
+      if (typeof profileImage === "string") {
+        updateFields.profileImage = profileImage.trim();
+      }
+
+      await users.updateOne({ _id: req.user!._id }, { $set: updateFields });
 
       const user = await users.findOne(
         { _id: req.user!._id },
@@ -219,12 +221,7 @@ router.get(
       const listings = await db
         .collection("listings")
         .find({
-          $or: [
-            { sellerId },
-            { sellerId: user._id },
-            { seller: sellerId },
-            { seller: user._id },
-          ],
+          $or: [{ sellerId }, { sellerId: user._id }],
         })
         .toArray();
 

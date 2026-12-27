@@ -3,7 +3,7 @@ import cors from "cors";
 import cookieParser from "cookie-parser";
 import { env } from "./config/env.js";
 import { errorHandler } from "./middlewares/error.middleware.js";
-
+import categoryRoutes from "./modules/category/category.routes.js";
 import listingRoutes from "./modules/listing/listing.routes.js";
 import orderRoutes from "./modules/orders/order.routes.js";
 import sellerRoutes from "./modules/seller/seller.routes.js";
@@ -11,6 +11,7 @@ import userRoutes from "./modules/user/user.routes.js";
 import adminRoutes from "./modules/admin/admin.routes.js";
 import dashboardRoutes from "./modules/dashboard/dashboard.routes.js";
 import aiRoutes from "./modules/ai/ai.routes.js";
+import reviewRoutes from "./modules/review/review.routes.js";
 import paymentRoutes, {
   handleStripeWebhook,
 } from "./modules/payment/payment.routes.js";
@@ -46,9 +47,11 @@ app.use("/api/user", userRoutes);
 app.use("/api/admin", adminRoutes);
 app.use("/api/dashboard", dashboardRoutes);
 app.use("/api/ai", aiRoutes);
+app.use("/api/reviews", reviewRoutes);
 app.use("/api/assistant", aiRoutes);
 app.use("/api/payments", paymentRoutes);
-
+app.use("/api/categories", categoryRoutes);
+app.use("/api/listings", listingRoutes);
 app.use(errorHandler);
 
 export default app;

@@ -794,31 +794,43 @@ router.get("/transactions", async (_req, res: Response) => {
 // ============================================================================
 // I. Reviews
 // ============================================================================
-router.get("/reviews", async (_req, res: Response) => {
-  const reviews = await getDB()
-    .collection("reviews")
-    .find({})
-    .sort({ createdAt: -1 })
-    .toArray();
+// GET /api/admin/reviews
+router.get("/reviews", async (_req, res) => {
+  try {
+    const reviews = await getDB()
+      .collection("reviews")
+      .find({})
+      .sort({ createdAt: -1 })
+      .toArray();
 
-  return res.json({ reviews });
+    return res.json({ reviews });
+  } catch (err) {
+    console.error("Admin get reviews error:", err);
+    return res.status(500).json({ message: "Failed to load reviews." });
+  }
 });
 
-router.delete("/reviews/:id", async (req, res: Response) => {
-  const id = String(req.params.id);
-  if (!ObjectId.isValid(id)) {
-    return res.status(400).json({ message: "Invalid review ID." });
+// DELETE /api/admin/reviews/:id
+router.delete("/reviews/:id", async (req, res) => {
+  try {
+    const id = String(req.params.id);
+    if (!ObjectId.isValid(id)) {
+      return res.status(400).json({ message: "Invalid review ID." });
+    }
+
+    const result = await getDB()
+      .collection("reviews")
+      .deleteOne({ _id: new ObjectId(id) });
+
+    if (result.deletedCount === 0) {
+      return res.status(404).json({ message: "Review not found." });
+    }
+
+    return res.json({ message: "Review deleted successfully." });
+  } catch (err) {
+    console.error("Admin delete review error:", err);
+    return res.status(500).json({ message: "Failed to delete review." });
   }
-
-  const result = await getDB()
-    .collection("reviews")
-    .deleteOne({ _id: new ObjectId(id) });
-
-  if (result.deletedCount === 0) {
-    return res.status(404).json({ message: "Review not found." });
-  }
-
-  return res.json({ message: "Review deleted." });
 });
 
 export default router;

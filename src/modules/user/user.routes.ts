@@ -34,7 +34,11 @@ router.get("/overview", async (req: AuthRequest, res: Response) => {
     ]);
 
     const totalSpent = orders
-      .filter((o) => ["paid", "shipped", "delivered"].includes(o.status))
+      .filter(
+        (o) =>
+          o.paymentStatus === "paid" &&
+          !["cancelled", "refunded"].includes(o.status)
+      )
       .reduce((sum, o) => sum + (Number(o.amount) || 0), 0);
 
     return res.json({
@@ -104,12 +108,13 @@ router.patch("/orders/:id/deliver", async (req: AuthRequest, res: Response) => {
     {
       _id: objectId,
       $or: [{ buyerId: { $in: variants } }, { userId: { $in: variants } }],
-      status: { $in: ["paid", "shipped"] },
+      status: { $in: ["confirmed", "shipped"] },
     },
     {
       $set: {
         status: "delivered",
         deliveredAt: new Date(),
+        updatedAt: new Date(),
       },
     }
   );
@@ -200,9 +205,10 @@ router.post("/reviews", async (req: AuthRequest, res: Response) => {
 
   const reviewDoc = {
     orderId: orderObjectId,
-    listingId: order.listingId || order.listing?._id || null,
-    listingTitle: order.listingTitle || order.listing?.title || "Marketplace Item",
     reviewerId: req.user!._id.toString(),
+    sellerId: order.sellerId,
+    listingId: order.listingId,
+    listingTitle: order.listingTitle || "Marketplace Item",
     reviewerName: req.user!.name,
     rating: numericRating,
     comment: comment.trim(),
@@ -232,18 +238,28 @@ router.get("/seller-application", async (req: AuthRequest, res: Response) => {
 
 // G. Profile Management
 router.patch("/profile", async (req: AuthRequest, res: Response) => {
-  const { phone, address } = req.body as { phone?: string; address?: string };
+  const { name, profileImage, phone, address } = req.body as {
+    name?: string;
+    profileImage?: string;
+    phone?: string;
+    address?: string;
+  };
   const users = getDB().collection("user");
 
-  await users.updateOne(
-    { _id: req.user!._id },
-    {
-      $set: {
-        phone: phone?.trim() || "",
-        address: address?.trim() || "",
-      },
-    }
-  );
+  const updateFields: Record<string, unknown> = {
+    phone: phone?.trim() || "",
+    address: address?.trim() || "",
+    updatedAt: new Date(),
+  };
+
+  if (name?.trim()) {
+    updateFields.name = name.trim();
+  }
+  if (typeof profileImage === "string") {
+    updateFields.profileImage = profileImage.trim();
+  }
+
+  await users.updateOne({ _id: req.user!._id }, { $set: updateFields });
 
   const user = await users.findOne(
     { _id: req.user!._id },
