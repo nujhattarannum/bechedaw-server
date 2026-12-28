@@ -1,10 +1,11 @@
-import { Router, Request, Response } from "express";
-import { getDB } from "../../config/db.js";
+import { Router, Request, Response, NextFunction } from "express";
+import { connectDB, getDB } from "../../config/db.js";
 
 const router = Router();
 
-router.get("/", async (_req: Request, res: Response) => {
-  const db = getDB();
+router.get("/", async (_req: Request, res: Response , next: NextFunction) => {
+ try{
+   const db = await connectDB();
 
   const categories = await db
     .collection("categories")
@@ -39,6 +40,9 @@ router.get("/", async (_req: Request, res: Response) => {
     .toArray();
 
   return res.json({ categories });
+}
+catch(err){
+  return next(err);}
 });
 
 export default router;

@@ -2,6 +2,7 @@ import express from "express";
 import cors from "cors";
 import cookieParser from "cookie-parser";
 import { env } from "./config/env.js";
+import { connectDB } from "./config/db.js";
 import { errorHandler } from "./middlewares/error.middleware.js";
 import categoryRoutes from "./modules/category/category.routes.js";
 import listingRoutes from "./modules/listing/listing.routes.js";
@@ -24,6 +25,16 @@ app.use(
     credentials: true,
   })
 );
+
+// Ensure MongoDB is connected before any route (including webhook) calls getDB()
+app.use(async (_req, _res, next) => {
+  try {
+    await connectDB();
+    next();
+  } catch (err) {
+    next(err);
+  }
+});
 
 // Stripe webhook requires the raw request body for signature verification
 app.post(
@@ -51,7 +62,6 @@ app.use("/api/reviews", reviewRoutes);
 app.use("/api/assistant", aiRoutes);
 app.use("/api/payments", paymentRoutes);
 app.use("/api/categories", categoryRoutes);
-app.use("/api/listings", listingRoutes);
 app.use(errorHandler);
 
 export default app;
