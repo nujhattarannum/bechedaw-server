@@ -29,7 +29,7 @@ function getBackendBaseUrl(req: Request): string {
     process.env.RENDER_EXTERNAL_URL;
   if (configured) return configured.replace(/\/$/, "");
   const host = req.get("host");
-  return host ? `${req.protocol}://${host}` : "http://localhost:5000";
+  return host ? `${req.protocol}://${host}` : "";
 }
 
 async function createNotification(
@@ -145,7 +145,7 @@ router.post("/checkout", requireAuth, async (req: AuthRequest, res: Response) =>
       .toString("hex")
       .toUpperCase()}`;
 
-    const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+    const frontendUrl = process.env.FRONTEND_URL;
     const backendUrl = getBackendBaseUrl(req);
 
     const session = await stripe.checkout.sessions.create({
@@ -211,7 +211,7 @@ router.post("/checkout", requireAuth, async (req: AuthRequest, res: Response) =>
 // GET /api/payments/callback — Server-side verification on return
 router.get("/callback", async (req: Request, res: Response) => {
   const sessionId = String(req.query.session_id || "");
-  const frontendUrl = process.env.FRONTEND_URL || "http://localhost:3000";
+  const frontendUrl = process.env.FRONTEND_URL ;
 
   if (!sessionId) {
     return res.redirect(`${frontendUrl}/dashboard/user/orders?payment=failed`);

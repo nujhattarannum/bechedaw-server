@@ -9,7 +9,7 @@ if (!MONGODB_URI) {
 }
 
 export const env = {
-  PORT: Number(process.env.PORT) || 5000,
+  PORT: Number(process.env.PORT),
   NODE_ENV: process.env.NODE_ENV,
   MONGODB_URI,
   BETTER_AUTH_URL: process.env.BETTER_AUTH_URL,

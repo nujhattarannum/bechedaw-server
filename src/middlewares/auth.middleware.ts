@@ -20,7 +20,7 @@ export interface AuthRequest extends Request {
   user?: AuthUser;
 }
 
-const authBaseUrl = (process.env.BETTER_AUTH_URL || "http://localhost:3000").replace(
+const authBaseUrl = (process.env.BETTER_AUTH_URL as string).replace(
   /\/$/,
   ""
 );
