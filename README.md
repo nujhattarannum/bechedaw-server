@@ -23,9 +23,9 @@ Enforces server-side pricing, authorization, order/payment state transitions, re
 ## Test Credentials (Replace Before Final Submission)
 | Role | Email | Password | Notes |
 | --- | --- | --- | --- |
-| Admin | `admin@bechedaw.com` | `ChangeMe123!` | Full platform moderation & analytics |
-| Seller | `seller@bechedaw.com` | `ChangeMe123!` | `role: "seller"`, `sellerStatus: "approved"` |
-| User (Buyer) | `buyer@bechedaw.com` | `ChangeMe123!` | `role: "user"` |
+| Admin | `admin1@gmail.com` | `Abcdefghij` | Full platform moderation & analytics |
+| Seller | `seller1@gmail.com` | `Abcdefghij` | `role: "seller"`, `sellerStatus: "approved"` |
+| User (Buyer) | `buyer1@gmail.com` | `Abcdefghij` | `role: "user"` |
 
 ## Environment Variables (`.env`)
 ```env
